@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#3b4cca">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>資格模試</title>
+<style>
+:root{--bg:#f4f5fb;--card:#fff;--tx:#1d2033;--mu:#666b85;--pri:#3b4cca;--pri2:#e8ebff;--ok:#1b8a4b;--okb:#e3f6ea;--ng:#c0392b;--ngb:#fdeceb;--bd:#d9dcea;--fs:16px}
+@media(prefers-color-scheme:dark){:root{--bg:#14161f;--card:#1e2130;--tx:#e9eaf3;--mu:#9aa0ba;--pri:#8da0ff;--pri2:#2a2f55;--ok:#58d68d;--okb:#17301f;--ng:#ff7b6b;--ngb:#3a1e1b;--bd:#343850}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:var(--fs)/1.65 -apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#app{max-width:720px;margin:0 auto;padding:12px 14px 80px}
+h1{font-size:1.35em;margin:.4em 0}h2{font-size:1.1em;margin:1.2em 0 .4em}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px 14px;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sp{flex:1}
+.mu{color:var(--mu);font-size:.85em}
+.btn{appearance:none;border:1px solid var(--bd);background:var(--card);color:var(--tx);border-radius:12px;padding:10px 14px;font:inherit;min-height:44px;cursor:pointer}
+.btn.p{background:var(--pri);border-color:var(--pri);color:#fff}
+.btn.s{padding:6px 10px;min-height:36px;font-size:.88em}
+.btn:disabled{opacity:.45}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.subj{display:flex;gap:12px;align-items:center;text-align:left;width:100%;padding:14px}
+.subj .ic{font-size:2em}
+.tag{display:inline-block;background:var(--pri2);color:var(--pri);border-radius:8px;padding:1px 8px;font-size:.78em;margin-right:4px}
+.q{white-space:pre-wrap;font-weight:600;margin:.5em 0}
+.ch{display:block;width:100%;text-align:left;margin:8px 0;padding:12px;border:2px solid var(--bd);background:var(--card);color:var(--tx);border-radius:12px;font:inherit;cursor:pointer;white-space:pre-wrap}
+.ch.sel{border-color:var(--pri);background:var(--pri2)}
+.ch.ok{border-color:var(--ok);background:var(--okb)}
+.ch.ng{border-color:var(--ng);background:var(--ngb)}
+.fb{border-radius:12px;padding:10px 12px;margin:10px 0;white-space:pre-wrap}
+.fb.ok{background:var(--okb)}.fb.ng{background:var(--ngb)}
+.bar{height:10px;background:var(--bd);border-radius:6px;overflow:hidden}.bar>i{display:block;height:100%;background:var(--pri)}
+.bar.w>i{background:var(--ng)}
+table{width:100%;border-collapse:collapse;font-size:.9em}td,th{border-bottom:1px solid var(--bd);padding:5px 4px;text-align:left}
+textarea,select,input[type=text]{width:100%;font:inherit;padding:8px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx)}
+textarea{min-height:110px}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:12px;max-width:90%;display:none;z-index:9;font-size:.9em}
+.big{font-size:2.2em;font-weight:700}
+.pass{color:var(--ok)}.fail{color:var(--ng)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="toast"></div>
+<script>
+'use strict';
+/* ================= 基本ユーティリティ ================= */
+const $=(s,r=document)=>r.querySelector(s);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const shuffle=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+const hash=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return (h>>>0).toString(36)};
+const pct=(c,n)=>n?Math.round(c*100/n):0;
+const pad=n=>String(n).padStart(2,'0');
+const fmtT=t=>{const d=new Date(t);return `${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`};
+const fmtS=s=>`${Math.floor(s/60)}:${pad(s%60)}`;
+let toastT;function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>t.style.display='none',2800)}
+
+/* ================= 保存（IndexedDB。使えない時はメモリ） ================= */
+const DB={db:null,mem:{},async open(){try{await new Promise((res,rej)=>{const r=indexedDB.open('moshi',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>{this.db=r.result;res()};r.onerror=()=>rej(r.error)})}catch(e){this.db=null}},
+get(k){if(!this.db)return Promise.resolve(this.mem[k]);return new Promise(res=>{const t=this.db.transaction('kv').objectStore('kv').get(k);t.onsuccess=()=>res(t.result);t.onerror=()=>res(undefined)})},
+set(k,v){if(!this.db){this.mem[k]=v;return Promise.resolve()}return new Promise(res=>{const t=this.db.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=()=>res();t.onerror=()=>res()})}};
+
+/* ================= データ ================= */
+const ICON_DEF={ict_l3_network:'🌐',basic_info_a:'🖥️'};
+const SEEDS=[
+ {id:'ict_a',name:'ICT支援員 A領域',icon:'🏫',genres:{a:'基本用語',b:'アプリ・ファイル操作',c:'トラブル対応',d:'ハード・ネットワーク',e:'学校固有知識',f:'情報モラル・セキュリティ・法',g:'教育の最新動向'},cfg:{n:35,min:90,pass:65}},
+ {id:'ict_b',name:'ICT支援員 B領域',icon:'📘',genres:{},cfg:{n:35,min:90,pass:65}},
+ {id:'vba',name:'VBA Expert Excel',icon:'📗',genres:{},cfg:{n:20,min:20,pass:70}},
+ {id:'gken',name:'G検定',icon:'🧠',genres:{},cfg:{n:145,min:100,pass:70}}
+];
+const S={subj:{},prog:{},meta:{fs:16,order:[]}};
+const blankProg=()=>({q:{},bm:{},hist:[],log:[]});
+async function load(){
+  await DB.open();
+  const m=await DB.get('meta');if(m)S.meta=Object.assign(S.meta,m);
+  let order=S.meta.order||[];
+  for(const sd of SEEDS)if(!order.includes(sd.id))order.push(sd.id);
+  S.meta.order=order;
+  for(const id of order){
+    const s=await DB.get('subj:'+id);
+    const seed=SEEDS.find(x=>x.id===id);
+    S.subj[id]=s||Object.assign({questions:[]},JSON.parse(JSON.stringify(seed||{id,name:id,icon:'📝',genres:{},cfg:{n:20,min:20,pass:70}})));
+    S.prog[id]=(await DB.get('prog:'+id))||blankProg();
+    if(ICON_DEF[id]&&(!S.subj[id].icon||S.subj[id].icon==='📝')){S.subj[id].icon=ICON_DEF[id];await saveSubj(id)}
+  }
+  document.documentElement.style.setProperty('--fs',S.meta.fs+'px');
+}
+const saveMeta=()=>DB.set('meta',S.meta);
+const saveSubj=id=>DB.set('subj:'+id,S.subj[id]);
+const saveProg=id=>DB.set('prog:'+id,S.prog[id]);
+
+/* ================= 問題の正規化・取り込み ================= */
+function normQ(r){
+  if(!r||typeof r!=='object')return null;
+  const q=r.q??r.question??r.text??r.title;
+  let ch=r.ch??r.o??r.options??r.choices;
+  if(typeof q!=='string'||!Array.isArray(ch)||ch.length<2)return null;
+  ch=ch.map(x=>typeof x==='string'?x:(x&&(x.t||x.text||x.label))||String(x));
+  let a=r.a??r.i??r.answer??r.correct??r.ans;
+  if(typeof a==='string'){const k=ch.indexOf(a);a=k>=0?k:(/^\d+$/.test(a)?+a:'ABCDEFGH'.indexOf(a.toUpperCase()))}
+  if(!Number.isInteger(a)||a<0||a>=ch.length)return null;
+  const gRaw=r.g??r.genre??r.cat??r.category??(typeof r.c==='string'?r.c:undefined)??r.chapter??'';
+  const lvRaw=r.lv??r.level??r.l;
+  return {id:String(r.id??('h'+hash(q))),g:String(gRaw),lv:lvRaw==null||lvRaw===''?null:Number(lvRaw)||String(lvRaw),q,ch,a,
+    ex:r.ex??r.e??r.exp??r.explanation??r.expl??'',pt:r.pt??'',src:r.src??'',sc:r.sc??r.scenario??r.ctx??''};
+}
+function ensureSubject(id,name,icon){
+  if(!S.subj[id]){S.subj[id]={id,name:name||id,icon:icon||ICON_DEF[id]||'📝',genres:{},cfg:{n:20,min:20,pass:70},questions:[]};S.prog[id]=blankProg();S.meta.order.push(id)}
+  return S.subj[id];
+}
+async function mergeQuestions(sid,list,genres,del){
+  const s=S.subj[sid];const idx=new Map(s.questions.map((q,i)=>[q.id,i]));
+  let add=0,upd=0,bad=0,rm=0;
+  for(const r of list||[]){const n=normQ(r);if(!n){bad++;continue}
+    if(idx.has(n.id)){s.questions[idx.get(n.id)]=n;upd++}else{idx.set(n.id,s.questions.length);s.questions.push(n);add++}}
+  if(del&&del.length){const ds=new Set(del.map(String));const b=s.questions.length;s.questions=s.questions.filter(q=>!ds.has(q.id));rm=b-s.questions.length}
+  if(genres&&typeof genres==='object')Object.assign(s.genres,genres);
+  await saveSubj(sid);await saveMeta();
+  return {add,upd,bad,rm};
+}
+function parseCSV(t){
+  t=t.replace(/^﻿/,'');const rows=[];let row=[],f='',q=false;
+  for(let i=0;i<t.length;i++){const c=t[i];
+    if(q){if(c==='"'){if(t[i+1]==='"'){f+='"';i++}else q=false}else f+=c}
+    else if(c==='"')q=true;else if(c===','){row.push(f);f=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&t[i+1]==='\n')i++;row.push(f);f='';if(row.length>1||row[0]!=='')rows.push(row);row=[]}
+    else f+=c}
+  if(f!==''||row.length){row.push(f);rows.push(row)}
+  return rows;
+}
+async function importCSV(sid,text){
+  const rows=parseCSV(text);if(rows.length<2)throw new Error('CSVが空です');
+  const h=rows[0].map(x=>x.trim());const ix=n=>h.indexOf(n);
+  const iT=ix('日時'),iM=ix('モード'),iS=ix('回の得点'),iI=ix('問題ID'),iO=ix('正誤'),iP=ix('あなたの解答');
+  if(iT<0||iI<0||iO<0)throw new Error('旧アプリのCSV形式(日時・問題ID・正誤)ではありません');
+  const p=S.prog[sid];const seen=new Set(p.log.map(l=>l.t+'|'+l.id));const sessions=new Map();let add=0,dup=0;
+  for(const r of rows.slice(1)){
+    const t0=Date.parse(String(r[iT]).replace(/-/g,'/'));const t=isNaN(t0)?Date.now():t0;const id=r[iI];
+    if(!id)continue;if(seen.has(t+'|'+id)){dup++;continue}seen.add(t+'|'+id);
+    const ok=r[iO]==='○'||r[iO]==='o'||r[iO]==='O'||r[iO]==='1';
+    const mode=iM>=0?r[iM]:'旧';const key=t+'|'+mode;
+    if(!sessions.has(key))sessions.set(key,{sid:'old'+hash(key),t,m:mode,sc:iS>=0?r[iS]:'',total:0,ok:0});
+    const se=sessions.get(key);se.total++;if(ok)se.ok++;
+    const a=p.q[id]||(p.q[id]={n:0,c:0,l:null,t:0});a.n++;if(ok)a.c++;if(t>=a.t){a.l=ok?1:0;a.t=t}
+    p.log.push({t,m:mode,id,ok:ok?1:0,p:iP>=0?r[iP]:'',sid:se.sid});add++;
+  }
+  for(const se of sessions.values()){const m=/(\d+)\s*\/\s*(\d+)/.exec(se.sc||'');
+    p.hist.push({sid:se.sid,t:se.t,m:se.m,ok:m?+m[1]:se.ok,total:m?+m[2]:se.total,old:1})}
+  p.hist.sort((a,b)=>a.t-b.t);await saveProg(sid);
+  return {add,dup,sessions:sessions.size};
+}
+async function importText(text,sidHint,newName){
+  text=text.trim();if(!text)throw new Error('内容が空です');
+  if(text[0]!=='{'&&text[0]!=='['){ // CSV
+    const sid=resolveSid(sidHint,newName);if(!sid)throw new Error('取り込み先の科目を選んでください');
+    const r=await importCSV(sid,text);return `成績CSV: ${r.add}件追加(重複${r.dup}件は除外)、${r.sessions}回分`;
+  }
+  const j=JSON.parse(text);
+  if(j&&j.type==='moshi-backup'){
+    for(const id of Object.keys(j.subjects||{})){ensureSubject(id,j.subjects[id].name,j.subjects[id].icon);
+      const o=j.subjects[id];S.subj[id]=Object.assign(S.subj[id],o);await saveSubj(id)}
+    for(const id of Object.keys(j.prog||{})){S.prog[id]=j.prog[id];await saveProg(id)}
+    if(j.meta&&j.meta.fs){S.meta.fs=j.meta.fs}
+    await saveMeta();document.documentElement.style.setProperty('--fs',S.meta.fs+'px');
+    return 'バックアップを復元しました';
+  }
+  let list,genres,del,sid,name;
+  if(Array.isArray(j)){list=j;sid=resolveSid(sidHint,newName)}
+  else{list=j.questions||j.add||j.items;genres=j.genres;del=j.delete||j.del;name=j.name||j.title;
+    sid=j.subject&&S.subj[j.subject]?j.subject:(j.subject?(ensureSubject(String(j.subject),name).id):resolveSid(sidHint,newName))}
+  if(!sid)throw new Error('取り込み先の科目を選んでください');
+  if(j&&!Array.isArray(j)&&typeof j.icon==='string'&&j.icon.trim()){S.subj[sid].icon=j.icon.trim();await saveSubj(sid)}
+  if(!Array.isArray(list)&&!del)throw new Error('問題の配列が見つかりません');
+  const r=await mergeQuestions(sid,list,genres,del);
+  return `${S.subj[sid].name}: 追加${r.add}・修正${r.upd}${r.rm?'・削除'+r.rm:''}${r.bad?'・読めず'+r.bad:''}(現在${S.subj[sid].questions.length}問・うち状況つき${S.subj[sid].questions.filter(q=>q.sc).length}問)`;
+}
+function resolveSid(sidHint,newName){
+  if(sidHint&&sidHint!=='__new')return S.subj[sidHint]?sidHint:null;
+  if(newName&&newName.trim()){const id='s'+hash(newName.trim());ensureSubject(id,newName.trim());return id}
+  return null;
+}
+
+/* ================= 出題 ================= */
+let V={name:'home'};let SES=null;let timerH=null;
+const gl=(s,k)=>s.genres[k]||k||'—';
+function acc(p,id){const a=p.q[id];return a&&a.n?a.c/a.n:null}
+function pick(sid,mode,n,genre){
+  const s=S.subj[sid],p=S.prog[sid];let pool=s.questions;
+  if(genre)pool=pool.filter(q=>q.g===genre);
+  if(mode==='exam'){return shuffle(pool).slice(0,n)}
+  if(mode==='bm'){return shuffle(pool.filter(q=>p.bm[q.id]))}
+  if(mode==='weak'){
+    const w=pool.filter(q=>{const a=p.q[q.id];return p.bm[q.id]||(a&&a.n&&(a.l===0||a.c/a.n<0.7))});
+    w.sort((x,y)=>(acc(p,x.id)??1)-(acc(p,y.id)??1));
+    return shuffle(w.slice(0,Math.max(n*3,30))).slice(0,n);
+  }
+  // quick/genre: 未出題・回数の少ないものを優先
+  const sorted=shuffle(pool).sort((x,y)=>((p.q[x.id]?.n)||0)-((p.q[y.id]?.n)||0));
+  return shuffle(sorted.slice(0,Math.max(n*2,n))).slice(0,n);
+}
+function startSession(sid,mode,n,genre){
+  const s=S.subj[sid];const qs=pick(sid,mode,n,genre);
+  if(!qs.length){toast(mode==='weak'?'弱点がまだありません(先に問題を解いてください)':mode==='bm'?'ブックマークがありません':'問題がありません');return}
+  const exam=mode==='exam';
+  SES={sid,mode,exam,sidn:Date.now().toString(36),t0:Date.now(),limit:exam?s.cfg.min*60:0,idx:0,done:false,
+    items:qs.map(q=>({q,perm:shuffle(q.ch.map((_,i)=>i)),sel:null,ans:false,ok:false}))};
+  clearInterval(timerH);if(exam)timerH=setInterval(tick,1000);
+  go('quiz');
+}
+function tick(){
+  if(!SES||!SES.exam||V.name!=='quiz')return;
+  const left=SES.limit-Math.floor((Date.now()-SES.t0)/1000);
+  const el=$('#timer');if(el)el.textContent='残り '+fmtS(Math.max(0,left));
+  if(left<=0){toast('時間切れです');finish()}
+}
+function recordAnswer(it,ok,pickText){
+  const p=S.prog[SES.sid],q=it.q,a=p.q[q.id]||(p.q[q.id]={n:0,c:0,l:null,t:0});
+  a.n++;if(ok)a.c++;a.l=ok?1:0;a.t=Date.now();
+  p.log.push({t:Date.now(),m:SES.mode,id:q.id,ok:ok?1:0,p:pickText,sid:SES.sidn});
+  if(p.log.length>30000)p.log.splice(0,p.log.length-30000);
+}
+function answerPractice(k){
+  const it=SES.items[SES.idx];if(it.ans)return;
+  it.sel=k;it.ans=true;const ci=it.perm[k];it.ok=ci===it.q.a;
+  recordAnswer(it,it.ok,it.q.ch[ci]);saveProg(SES.sid);render();
+}
+function nextQ(){
+  const it=SES.items[SES.idx];
+  if(SES.exam&&!it.ans){it.ans=true;if(it.sel!=null){it.ok=it.perm[it.sel]===it.q.a}}
+  if(SES.idx<SES.items.length-1){SES.idx++;render();window.scrollTo(0,0)}else finish();
+}
+async function finish(){
+  if(!SES||SES.done)return;SES.done=true;clearInterval(timerH);
+  const p=S.prog[SES.sid];
+  if(SES.exam){for(const it of SES.items){
+    if(!it.ans){it.ans=true}
+    recordAnswer(it,it.ok,it.sel!=null?it.q.ch[it.perm[it.sel]]:'未解答');}}
+  const answered=SES.items.filter(i=>i.ans).length;
+  const ok=SES.items.filter(i=>i.ok).length;
+  SES.res={ok,total:SES.exam?SES.items.length:answered,sec:Math.floor((Date.now()-SES.t0)/1000)};
+  if(SES.res.total>0){p.hist.push({sid:SES.sidn,t:SES.t0,m:SES.mode,ok,total:SES.res.total,sec:SES.res.sec});}
+  await saveProg(SES.sid);go('result');
+}
+const MODE_NAME={exam:'本番',quick:'一問一答',weak:'弱点',bm:'ブックマーク',genre:'ジャンル別'};
+
+/* ================= Claudeへの依頼文 ================= */
+function qText(s,it){
+  const q=it.q;const L=it.perm.map((ci,k)=>`${'ABCDEFGH'[k]}. ${q.ch[ci]}`).join('\n');
+  const mine=it.sel!=null?q.ch[it.perm[it.sel]]:'未解答';
+  return `科目: ${s.name}\n問題ID: ${q.id}／ジャンル: ${gl(s,q.g)}\n${q.sc?'状況: '+q.sc+'\n':''}問題: ${q.q}\n選択肢:\n${L}\n正解: ${q.ch[q.a]}\n私の回答: ${mine}`;
+}
+function promptEli(s,it){return `【猿でも分かる解説の依頼】\n${qText(s,it)}\n\nお願い: ずぶの素人向けに、たとえ話は1つだけ、図つき、短く。結論→理由→具体例の順で。質問や追加提案は不要です。`}
+function promptG(s,it){const q=it.q;return `/eli15 ${s.name}の問題。${q.sc?q.sc+' ':''}${q.q} 選択肢: ${it.perm.map((ci,k)=>'ABCDEFGH'[k]+'.'+q.ch[ci]).join(' ')} 正解は${'ABCDEFGH'[it.perm.indexOf(q.a)]}「${q.ch[q.a]}」。なぜ正解か、他の選択肢がなぜ違うかを、初心者向けにたとえ話つきで短く教えて。`}
+function googleAi(s,it){const t=promptG(s,it);window.open('https://www.google.com/search?udm=50&q='+encodeURIComponent(t),'_blank','noopener');copy(t,'質問文をコピーしました。Googleの画面が空なら貼り付けてください')}
+function promptAsk(s,it){return `【分からない問題の質問】\n${qText(s,it)}\n\n分からない点: (ここに書く)`}
+function promptFix(s,it){const q=it.q;return `【問題の修正依頼】科目: ${s.name}\n現在の問題データ:\n${JSON.stringify({id:q.id,g:q.g,lv:q.lv,q:q.q,ch:q.ch,a:q.a,ex:q.ex},null,1)}\n\n修正してほしい点: (ここに書く)\n修正後は、取り込み用の問題JSON(同じidの配列)で出してください。`}
+async function copy(text,msg){
+  try{await navigator.clipboard.writeText(text)}catch(e){const t=document.createElement('textarea');t.value=text;t.style.position='fixed';t.style.opacity=0;document.body.appendChild(t);t.select();try{document.execCommand('copy')}catch(_){}t.remove()}
+  toast(msg||'コピーしました。Claudeアプリに貼り付けてください');
+}
+function download(name,text,mime){
+  const b=new Blob([text],{type:mime||'text/plain'});const a=document.createElement('a');
+  a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
+}
+
+/* ================= 画面 ================= */
+const app=$('#app');
+function go(name,o){V=Object.assign({name},o||{});try{history.pushState({n:name},'')}catch(e){}render();window.scrollTo(0,0)}
+function summary(sid){
+  const s=S.subj[sid],p=S.prog[sid];let n=0,c=0;
+  for(const id in p.q){n+=p.q[id].n;c+=p.q[id].c}
+  const last=p.hist[p.hist.length-1];
+  return {n,c,seen:Object.keys(p.q).length,last};
+}
+function render(){({home:rHome,subject:rSubject,quiz:rQuiz,result:rResult,stats:rStats,io:rIO}[V.name]||rHome)()}
+function rHome(){
+  let h=`<h1>📝 資格模試 <span class="mu" style="font-size:12px;font-weight:400">v1.3.1 質問文の選択肢順を画面に一致(12/28)</span></h1><p class="mu">通信なしで動きます。「猿でも分かる」と問題の追加・修正のときだけClaudeを使います。</p>`;
+  for(const id of S.meta.order){const s=S.subj[id];const m=summary(id);
+    h+=`<button class="btn subj card" data-act="open" data-id="${id}"><span class="ic">${esc(s.icon)}</span><span class="sp"><b>${esc(s.name)}</b><br><span class="mu">${s.questions.length?`${s.questions.length}問`:'問題未取り込み'}　累計正答率 ${m.n?pct(m.c,m.n)+'%':'—'}${m.last?`　直近 ${m.last.ok}/${m.last.total}`:''}</span></span></button>`}
+  h+=`<div class="grid"><button class="btn" data-act="io">📥 問題・成績の取り込み</button><button class="btn" data-act="io" data-t="backup">💾 バックアップ・設定</button></div>`;
+  app.innerHTML=h;
+}
+function rSubject(){
+  const sid=V.id,s=S.subj[sid],p=S.prog[sid];const m=summary(sid);
+  const gk=[...new Set([...Object.keys(s.genres),...s.questions.map(q=>q.g)])].filter(k=>s.questions.some(q=>q.g===k));
+  const bmN=Object.keys(p.bm).filter(id=>s.questions.some(q=>q.id===id)).length;
+  let h=`<div class="row"><button class="btn s" data-act="home">← 科目一覧</button></div><h1>${esc(s.icon)} ${esc(s.name)}</h1>
+  <p class="mu">${s.questions.length}問　解いた問題 ${m.seen}問　累計正答率 ${m.n?pct(m.c,m.n)+'%':'—'}</p>`;
+  if(!s.questions.length){h+=`<div class="card">まだ問題が入っていません。<br><button class="btn p" data-act="io">問題を取り込む</button></div>`;app.innerHTML=h;return}
+  h+=`<div class="card"><b>🎯 本番モード</b><div class="mu">${Math.min(s.cfg.n,s.questions.length)}問・${s.cfg.min}分・合格${s.cfg.pass}%(結果が出るまで正誤は見えません)</div>
+  <div class="row" style="margin-top:8px"><button class="btn p" data-act="start" data-m="exam">本番を始める</button><button class="btn s" data-act="cfg">設定変更</button></div></div>
+  <div class="card"><b>✏️ 練習</b>
+  <div class="row" style="margin-top:8px"><select id="nsel" style="width:auto"><option>10</option><option>20</option><option>30</option><option>50</option></select>問
+  <button class="btn" data-act="start" data-m="quick">一問一答</button><button class="btn" data-act="start" data-m="weak">弱点だけ</button><button class="btn" data-act="start" data-m="bm" ${bmN?'':'disabled'}>☆ブックマーク(${bmN})</button></div></div>`;
+  if(gk.length){h+=`<div class="card"><b>📚 ジャンル別</b><div class="row" style="margin-top:8px">`+gk.map(k=>`<button class="btn s" data-act="start" data-m="genre" data-g="${esc(k)}">${esc(gl(s,k))}(${s.questions.filter(q=>q.g===k).length})</button>`).join('')+`</div></div>`}
+  h+=`<div class="grid"><button class="btn" data-act="stats">📊 成績・弱点分析</button><button class="btn" data-act="io">📥 問題を追加・修正</button></div>`;
+  app.innerHTML=h;
+}
+function rQuiz(){
+  if(!SES){go('home');return}
+  const s=S.subj[SES.sid],it=SES.items[SES.idx],q=it.q,n=SES.items.length;
+  let h=`<div class="row"><b>${esc(s.name)}</b><span class="sp"></span>${SES.exam?`<span id="timer" class="tag"></span>`:''}<span class="mu">${SES.idx+1} / ${n}</span></div>
+  <div class="bar" style="margin:6px 0"><i style="width:${(SES.idx+(it.ans?1:0))*100/n}%"></i></div>
+  <div class="card"><span class="tag">${esc(MODE_NAME[SES.mode])}</span><span class="tag">${esc(gl(s,q.g))}</span>${q.lv!=null?`<span class="tag">Lv${esc(q.lv)}</span>`:''}
+  ${q.sc?`<div class="fb" style="background:var(--pri2)">${esc(q.sc)}</div>`:''}<div class="q">${esc(q.q)}</div>`;
+  it.perm.forEach((ci,k)=>{
+    let cls='ch';
+    if(SES.exam){if(it.sel===k)cls+=' sel'}
+    else if(it.ans){if(ci===q.a)cls+=' ok';else if(it.sel===k)cls+=' ng'}
+    h+=`<button class="${cls}" data-act="pick" data-k="${k}" ${(!SES.exam&&it.ans)?'disabled':''}>${'ABCDEFGH'[k]}. ${esc(q.ch[ci])}</button>`});
+  h+=`</div>`;
+  if(!SES.exam&&it.ans){
+    h+=`<div class="fb ${it.ok?'ok':'ng'}"><b>${it.ok?'⭕ 正解':'❌ 不正解'}</b>　正解: ${esc(q.ch[q.a])}\n\n${esc(q.ex||'(解説なし)')}${q.pt?`\n\n💡 ${esc(q.pt)}`:''}${q.src?`\n\n<span class="mu">出典: ${esc(q.src)}</span>`:''}</div>
+    <div class="row"><button class="btn s" data-act="bm" data-id="${esc(q.id)}">${S.prog[SES.sid].bm[q.id]?'★':'☆'} ブックマーク</button>
+    <button class="btn s" data-act="gai">🔎 Googleに/eli15</button><button class="btn s" data-act="eli">🐵 猿でも分かる</button><button class="btn s" data-act="ask">💬 質問</button><button class="btn s" data-act="fix">🛠 修正依頼</button></div>
+    <p class="mu" id="claudeNote"></p>`}
+  h+=`<div class="row" style="margin-top:12px">`;
+  if(SES.exam){h+=`<button class="btn p sp" data-act="next">${SES.idx<n-1?(it.sel==null?'回答しないで次へ':'次へ'):'採点する'}</button>`}
+  else{h+=`<button class="btn p sp" data-act="next" ${it.ans?'':'disabled'}>${SES.idx<n-1?'次へ':'結果を見る'}</button><button class="btn" data-act="quit">中断</button>`}
+  h+=`</div>`;
+  app.innerHTML=h;tick();
+}
+function claudeLink(){return `<a href="https://claude.ai/new" target="_blank" rel="noopener" style="color:var(--pri)">▶ Claudeを開く</a>`}
+function rResult(){
+  const s=S.subj[SES.sid],r=SES.res;const per=pct(r.ok,r.total||1);const pass=per>=s.cfg.pass;
+  const gstat={};SES.items.filter(i=>i.ans).forEach(i=>{const g=i.q.g;(gstat[g]||(gstat[g]={n:0,c:0})).n++;if(i.ok)gstat[g].c++});
+  const wr=SES.items.filter(i=>i.ans&&!i.ok);
+  let h=`<h1>結果 ${esc(MODE_NAME[SES.mode])}</h1><div class="card"><div class="big ${SES.exam?(pass?'pass':'fail'):''}">${r.ok} / ${r.total}　(${per}%)</div>
+  ${SES.exam?`<div>${pass?'✅ 合格ライン到達':'❌ 合格ライン未達'}(合格 ${s.cfg.pass}%)</div>`:''}<div class="mu">所要 ${fmtS(r.sec)}</div></div>
+  <h2>ジャンル別</h2><div class="card"><table>`+Object.keys(gstat).map(g=>`<tr><td>${esc(gl(s,g))}</td><td>${gstat[g].c}/${gstat[g].n}</td><td style="width:35%"><div class="bar ${pct(gstat[g].c,gstat[g].n)<70?'w':''}"><i style="width:${pct(gstat[g].c,gstat[g].n)}%"></i></div></td></tr>`).join('')+`</table></div>`;
+  h+=`<h2>間違えた問題 (${wr.length})</h2>`;
+  if(!wr.length)h+=`<div class="card">全問正解です。</div>`;
+  wr.forEach((it,i)=>{const q=it.q;h+=`<div class="card"><span class="tag">${esc(gl(s,q.g))}</span>${q.lv!=null?`<span class="tag">Lv${esc(q.lv)}</span>`:''}${q.sc?`<div class="mu" style="white-space:pre-wrap">${esc(q.sc)}</div>`:''}<div class="q">${esc(q.q)}</div>
+   <div class="mu">あなた: ${it.sel!=null?esc(q.ch[it.perm[it.sel]]):'未解答'}</div><div><b>正解: ${esc(q.ch[q.a])}</b></div><div class="mu" style="white-space:pre-wrap">${esc(q.ex)}</div>
+   <div class="row" style="margin-top:6px"><button class="btn s" data-act="bm" data-id="${esc(q.id)}">${S.prog[SES.sid].bm[q.id]?'★':'☆'}</button><button class="btn s" data-act="gai2" data-i="${SES.items.indexOf(it)}">🔎 Googleに/eli15</button><button class="btn s" data-act="eli2" data-i="${SES.items.indexOf(it)}">🐵 猿でも分かる</button><button class="btn s" data-act="ask2" data-i="${SES.items.indexOf(it)}">💬 質問</button></div></div>`});
+  if(wr.length)h+=`<button class="btn" data-act="wrall">🐵 間違い全部をまとめてClaudeに依頼(コピー)</button><p class="mu" id="claudeNote"></p>`;
+  h+=`<div class="row" style="margin-top:14px"><button class="btn p" data-act="open" data-id="${SES.sid}">科目に戻る</button><button class="btn" data-act="home">科目一覧</button></div>`;
+  app.innerHTML=h;
+}
+function rStats(){
+  const sid=V.id,s=S.subj[sid],p=S.prog[sid];
+  const gs={},ls={};let tn=0,tc=0;
+  for(const q of s.questions){const a=p.q[q.id];if(!a||!a.n)continue;tn+=a.n;tc+=a.c;
+    const g=gs[q.g]||(gs[q.g]={n:0,c:0});g.n+=a.n;g.c+=a.c;const lk=q.lv==null?'—':q.lv;const l=ls[lk]||(ls[lk]={n:0,c:0});l.n+=a.n;l.c+=a.c}
+  const bar=(o)=>`<div class="bar ${pct(o.c,o.n)<70?'w':''}"><i style="width:${pct(o.c,o.n)}%"></i></div>`;
+  let h=`<div class="row"><button class="btn s" data-act="open" data-id="${sid}">← ${esc(s.name)}</button></div><h1>📊 成績・弱点分析</h1>
+  <div class="card"><b>累計</b>　${tc}/${tn} (${pct(tc,tn)}%)　解いた問題 ${Object.keys(p.q).length}/${s.questions.length}</div>
+  <h2>ジャンル別(累計)</h2><div class="card"><table>`+Object.keys(gs).sort((a,b)=>pct(gs[a].c,gs[a].n)-pct(gs[b].c,gs[b].n)).map(g=>`<tr><td>${esc(gl(s,g))}</td><td>${pct(gs[g].c,gs[g].n)}%</td><td class="mu">${gs[g].c}/${gs[g].n}</td><td style="width:30%">${bar(gs[g])}</td></tr>`).join('')+`</table></div>`;
+  if(Object.keys(ls).length>1||!ls['—'])h+=`<h2>レベル別</h2><div class="card"><table>`+Object.keys(ls).sort().map(l=>`<tr><td>Lv${esc(l)}</td><td>${pct(ls[l].c,ls[l].n)}%</td><td class="mu">${ls[l].c}/${ls[l].n}</td><td style="width:30%">${bar(ls[l])}</td></tr>`).join('')+`</table></div>`;
+  const worst=s.questions.filter(q=>p.q[q.id]&&p.q[q.id].n>=2).map(q=>({q,a:p.q[q.id]})).sort((x,y)=>x.a.c/x.a.n-y.a.c/y.a.n||y.a.n-x.a.n).slice(0,10).filter(x=>x.a.c<x.a.n);
+  h+=`<h2>よく間違える問題 TOP10</h2>`;
+  if(!worst.length)h+=`<div class="card mu">2回以上解いて間違えのある問題がまだありません。</div>`;
+  worst.forEach(({q,a})=>h+=`<div class="card"><span class="tag">${a.c}/${a.n}回正解</span><span class="tag">${esc(gl(s,q.g))}</span><span class="mu">ID ${esc(q.id)}</span><div class="q" style="font-weight:400">${esc(q.q.slice(0,120))}${q.q.length>120?'…':''}</div></div>`);
+  h+=`<h2>履歴(直近20回)</h2><div class="card"><table>`+p.hist.slice(-20).reverse().map(x=>`<tr><td>${fmtT(x.t)}</td><td>${esc(MODE_NAME[x.m]||x.m)}</td><td>${x.ok}/${x.total}</td><td>${pct(x.ok,x.total)}%</td></tr>`).join('')+`</table></div>`;
+  h+=`<div class="row"><button class="btn" data-act="csv">📄 成績をCSVで書き出し</button></div>`;
+  app.innerHTML=h;
+}
+function csvText(sid){
+  const s=S.subj[sid],p=S.prog[sid];const qm=new Map(s.questions.map(q=>[q.id,q]));const hm=new Map(p.hist.map(x=>[x.sid,x]));
+  const rows=[['日時','モード','回の得点','問題ID','ジャンル','レベル','正誤','あなたの解答','正解','問題文']];
+  for(const l of p.log){const q=qm.get(l.id);const h=hm.get(l.sid);
+    rows.push([fmtT(l.t),MODE_NAME[l.m]||l.m,h?`${h.ok}/${h.total}`:'',l.id,q?gl(s,q.g):'',q&&q.lv!=null?q.lv:'',l.ok?'○':'×',l.p||'',q?q.ch[q.a]:'',q?q.q:''])}
+  return '﻿'+rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+}
+function rIO(){
+  let h=`<div class="row"><button class="btn s" data-act="home">← 戻る</button></div><h1>📥 取り込み・バックアップ</h1>
+  <div class="card"><b>問題・成績を取り込む</b><p class="mu">問題JSON(Claudeが出したもの／旧アプリの書き出し)、成績CSV(旧アプリ)、バックアップJSONを選べます。同じIDの問題は上書き(=修正)、新しいIDは追加になります。</p>
+  取り込み先の科目:<select id="isid">`+S.meta.order.map(id=>`<option value="${id}" ${V.id===id?'selected':''}>${esc(S.subj[id].name)}</option>`).join('')+`<option value="__new">＋新しい科目を作る</option></select>
+  <input type="text" id="inew" placeholder="新しい科目名 (例: FP3級)" style="margin-top:6px">
+  <p><input type="file" id="ifile" accept=".json,.csv,.txt,application/json,text/csv" multiple></p>
+  <p class="mu">またはここに貼り付け:</p><textarea id="itext" placeholder="Claudeが出したJSONを貼り付け"></textarea>
+  <div class="row" style="margin-top:8px"><button class="btn p" data-act="doimport">取り込む</button></div><p id="imsg" class="mu"></p></div>
+  <div class="card"><b>バックアップ</b><p class="mu">機種変更や再インストールの前に書き出してください。成績・ブックマーク・問題がすべて入ります。</p>
+  <div class="row"><button class="btn" data-act="backup">💾 全データを書き出す</button></div></div>
+  <div class="card"><b>文字サイズ</b><div class="row"><button class="btn s" data-act="fs" data-d="-1">A−</button><button class="btn s" data-act="fs" data-d="1">A＋</button><span class="mu">${S.meta.fs}px</span></div></div>`;
+  app.innerHTML=h;
+}
+
+/* ================= イベント ================= */
+const A={
+  home(){SES=null;clearInterval(timerH);go('home')},
+  open(d){V.id=d.id||(SES&&SES.sid);go('subject',{id:V.id})},
+  io(d){go('io',{id:V.id})},
+  start(d){const s=S.subj[V.id];const n=d.m==='exam'?s.cfg.n:+($('#nsel')?$('#nsel').value:10);startSession(V.id,d.m,n,d.g)},
+  pick(d){const k=+d.k;if(SES.exam){SES.items[SES.idx].sel=k;render()}else answerPractice(k)},
+  next(){nextQ()},
+  quit(){finish()},
+  stats(){go('stats',{id:V.id})},
+  bm(d){const p=S.prog[SES?SES.sid:V.id];if(p.bm[d.id])delete p.bm[d.id];else p.bm[d.id]=1;saveProg(SES?SES.sid:V.id);render()},
+  eli(){const it=SES.items[SES.idx];copy(promptEli(S.subj[SES.sid],it));$('#claudeNote').innerHTML=claudeLink()},
+  ask(){const it=SES.items[SES.idx];copy(promptAsk(S.subj[SES.sid],it));$('#claudeNote').innerHTML=claudeLink()},
+  fix(){const it=SES.items[SES.idx];copy(promptFix(S.subj[SES.sid],it));$('#claudeNote').innerHTML=claudeLink()},
+  gai(){googleAi(S.subj[SES.sid],SES.items[SES.idx])},
+  gai2(d){googleAi(S.subj[SES.sid],SES.items[+d.i])},
+  eli2(d){copy(promptEli(S.subj[SES.sid],SES.items[+d.i]));$('#claudeNote')&&($('#claudeNote').innerHTML=claudeLink())},
+  ask2(d){copy(promptAsk(S.subj[SES.sid],SES.items[+d.i]));$('#claudeNote')&&($('#claudeNote').innerHTML=claudeLink())},
+  wrall(){const s=S.subj[SES.sid];const w=SES.items.filter(i=>i.ans&&!i.ok);
+    copy(`【間違えた問題のまとめ解説と傾向分析の依頼】(${w.length}問)\n\n`+w.map((it,i)=>`■${i+1}\n${qText(s,it)}`).join('\n\n')+`\n\nお願い: 各問を猿でも分かるように短く解説し、最後に間違いの傾向を分析してください。質問や追加提案は不要です。`);
+    $('#claudeNote').innerHTML=claudeLink()},
+  csv(){download(`${S.subj[V.id].name}_成績.csv`,csvText(V.id),'text/csv')},
+  backup(){download(`shikaku-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify({type:'moshi-backup',v:1,meta:S.meta,subjects:S.subj,prog:S.prog}),'application/json')},
+  fs(d){S.meta.fs=Math.max(13,Math.min(24,S.meta.fs+ +d.d));document.documentElement.style.setProperty('--fs',S.meta.fs+'px');saveMeta();render()},
+  cfg(){const s=S.subj[V.id];const n=prompt('本番モードの問題数',s.cfg.n);if(n===null)return;const m=prompt('制限時間(分)',s.cfg.min);if(m===null)return;const p=prompt('合格ライン(%)',s.cfg.pass);if(p===null)return;
+    s.cfg={n:Math.max(1,+n||s.cfg.n),min:Math.max(1,+m||s.cfg.min),pass:Math.max(1,Math.min(100,+p||s.cfg.pass))};saveSubj(V.id);render()},
+  async doimport(){
+    const msg=$('#imsg');const sidv=$('#isid').value,nn=$('#inew').value;const texts=[];
+    const files=$('#ifile').files;for(const f of files)texts.push({n:f.name,t:await f.text()});
+    if($('#itext').value.trim())texts.push({n:'貼り付け',t:$('#itext').value});
+    if(!texts.length){msg.textContent='ファイルを選ぶか、内容を貼り付けてください';return}
+    const out=[];
+    for(const x of texts){try{out.push(`✅ ${x.n}: ${await importText(x.t,sidv,nn)}`)}catch(e){out.push(`⚠️ ${x.n}: ${e.message}`)}}
+    msg.innerHTML=out.map(esc).join('<br>');
+  }
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||b.disabled)return;const f=A[b.dataset.act];if(f)f(b.dataset,b)});
+window.addEventListener('popstate',()=>{if(V.name==='quiz'){clearInterval(timerH);SES=null;go('home')}else if(V.name!=='home'){V={name:'home'};render()}});
+
+(async()=>{
+  await load();render();
+  if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+})();
+</script>
+</body>
+</html>
