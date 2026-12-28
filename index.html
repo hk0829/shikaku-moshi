@@ -81,6 +81,7 @@ async function load(){
   let order=S.meta.order||[];
   for(const sd of SEEDS)if(!order.includes(sd.id))order.push(sd.id);
   S.meta.order=order;
+  if(!S.meta.dev){S.meta.dev='d'+Math.random().toString(36).slice(2,6);await saveMeta()}
   for(const id of order){
     const s=await DB.get('subj:'+id);
     const seed=SEEDS.find(x=>x.id===id);
@@ -161,6 +162,7 @@ async function importText(text,sidHint,newName){
     const r=await importCSV(sid,text);return `成績CSV: ${r.add}件追加(重複${r.dup}件は除外)、${r.sessions}回分`;
   }
   const j=JSON.parse(text);
+  if(j&&j.type==='moshi-result')return await importResult(j);
   if(j&&j.type==='moshi-backup'){
     for(const id of Object.keys(j.subjects||{})){ensureSubject(id,j.subjects[id].name,j.subjects[id].icon);
       const o=j.subjects[id];S.subj[id]=Object.assign(S.subj[id],o);await saveSubj(id)}
@@ -257,6 +259,7 @@ function qText(s,it){
 function promptEli(s,it){return `【猿でも分かる解説の依頼】\n${qText(s,it)}\n\nお願い: ずぶの素人向けに、たとえ話は1つだけ、図つき、短く。結論→理由→具体例の順で。質問や追加提案は不要です。`}
 function promptG(s,it){const q=it.q;return `/eli15 ${s.name}の問題。${q.sc?q.sc+' ':''}${q.q} 選択肢: ${it.perm.map((ci,k)=>'ABCDEFGH'[k]+'.'+q.ch[ci]).join(' ')} 正解は${'ABCDEFGH'[it.perm.indexOf(q.a)]}「${q.ch[q.a]}」。なぜ正解か、他の選択肢がなぜ違うかを、初心者向けにたとえ話つきで短く教えて。`}
 function googleAi(s,it){const t=promptG(s,it);window.open('https://www.google.com/search?udm=50&q='+encodeURIComponent(t),'_blank','noopener');copy(t,'質問文をコピーしました。Googleの画面が空なら貼り付けてください')}
+function googleAi2(s,it){copy(promptG(s,it),'質問文をコピーしました。AIモードの入力欄に貼り付けてください');setTimeout(()=>window.open('https://www.google.com/aimode','_blank','noopener'),400)}
 function promptAsk(s,it){return `【分からない問題の質問】\n${qText(s,it)}\n\n分からない点: (ここに書く)`}
 function promptFix(s,it){const q=it.q;return `【問題の修正依頼】科目: ${s.name}\n現在の問題データ:\n${JSON.stringify({id:q.id,g:q.g,lv:q.lv,q:q.q,ch:q.ch,a:q.a,ex:q.ex},null,1)}\n\n修正してほしい点: (ここに書く)\n修正後は、取り込み用の問題JSON(同じidの配列)で出してください。`}
 async function copy(text,msg){
@@ -266,6 +269,60 @@ async function copy(text,msg){
 function download(name,text,mime){
   const b=new Blob([text],{type:mime||'text/plain'});const a=document.createElement('a');
   a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
+}
+
+/* ================= 結果ファイル(BOX用) ================= */
+// 回ごとの固有ID+ミリ秒時刻で重複判定するので、何度取り込んでも二重にならない
+function buildSessions(sid,only){
+  const p=S.prog[sid];const hm=new Map(p.hist.map(h=>[h.sid,h]));const g=new Map();
+  for(const l of p.log){if(only&&!only.has(l.sid))continue;
+    let x=g.get(l.sid);if(!x){x={sid:l.sid,m:l.m,log:[]};g.set(l.sid,x)}
+    x.log.push({t:l.t,id:l.id,ok:l.ok?1:0,p:l.p||''})}
+  return [...g.values()].map(x=>{const h=hm.get(x.sid);x.t=h?h.t:x.log[0].t;
+    if(h){x.h=1;x.ok=h.ok;x.total=h.total;if(h.sec!=null)x.sec=h.sec;if(h.old)x.old=1}
+    else{x.ok=x.log.filter(y=>y.ok).length;x.total=x.log.length}
+    return x});
+}
+function resultName(sid){const d=new Date();return `moshi-result_${sid}_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${S.meta.dev}.json`}
+async function saveResult(sid,sessions,how){
+  const name=resultName(sid);
+  const text=JSON.stringify({type:'moshi-result',v:1,subject:sid,name:S.subj[sid].name,dev:S.meta.dev,saved:Date.now(),sessions});
+  if(how!=='dl'){
+    if(window.showSaveFilePicker){ // PCのChrome/Edge: 保存先(BOX Driveの共有フォルダ等)を選んで直接保存
+      try{const h=await window.showSaveFilePicker({suggestedName:name,id:'moshi-box',types:[{description:'結果ファイル',accept:{'application/json':['.json']}}]});
+        const w=await h.createWritable();await w.write(text);await w.close();return 'saved'}
+      catch(e){if(e&&e.name==='AbortError')return 'cancel'}
+    }
+    try{ // スマホ: 共有メニューからBOXアプリへ
+      let f=new File([text],name,{type:'application/json'});
+      if(!(navigator.canShare&&navigator.canShare({files:[f]})))f=new File([text],name,{type:'text/plain'});
+      if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f],title:name});return 'shared'}
+    }catch(e){if(e&&e.name==='AbortError')return 'cancel'}
+  }
+  download(name,text,'application/json');return 'downloaded';
+}
+const SAVE_MSG={saved:'✅ 保存しました',shared:'✅ 共有しました(BOXを選んでいれば保存済みです)',downloaded:'✅ ダウンロードしました。BOXの共有フォルダに移してください',cancel:'キャンセルしました'};
+let RES_ACC=null;
+async function importResult(j){
+  const sid=j.subject;
+  if(!sid||!S.subj[sid])throw new Error(`科目「${j.name||sid}」の問題が未取り込みです。先にその科目の問題を取り込んでください`);
+  const p=S.prog[sid];const seen=new Set(p.log.map(l=>l.sid+'|'+l.t+'|'+l.id));const hs=new Set(p.hist.map(h=>h.sid));
+  let add=0,dup=0,sess=0;
+  for(const se of j.sessions||[]){
+    if(!se||!se.sid)continue;let a=0,hAdd=0;
+    for(const l of se.log||[]){if(!l||l.id==null||typeof l.t!=='number')continue;
+      const k=se.sid+'|'+l.t+'|'+l.id;if(seen.has(k)){dup++;continue}seen.add(k);
+      const ok=l.ok?1:0;const qa=p.q[l.id]||(p.q[l.id]={n:0,c:0,l:null,t:0});
+      qa.n++;if(ok)qa.c++;if(l.t>=qa.t){qa.l=ok;qa.t=l.t}
+      p.log.push({t:l.t,m:se.m,id:String(l.id),ok,p:l.p||'',sid:se.sid});a++}
+    if(se.h&&!hs.has(se.sid)){hs.add(se.sid);hAdd=1;
+      const h={sid:se.sid,t:se.t,m:se.m,ok:se.ok,total:se.total};if(se.sec!=null)h.sec=se.sec;if(se.old)h.old=1;p.hist.push(h)}
+    if(a||hAdd)sess++;add+=a}
+  p.log.sort((x,y)=>x.t-y.t);p.hist.sort((x,y)=>x.t-y.t);
+  if(p.log.length>30000)p.log.splice(0,p.log.length-30000);
+  await saveProg(sid);
+  if(RES_ACC){RES_ACC.files++;RES_ACC.sess+=sess;RES_ACC.add+=add;RES_ACC.dup+=dup;RES_ACC.subj.add(S.subj[sid].name)}
+  return `結果: ${S.subj[sid].name} 新規${sess}回・${add}件追加(重複${dup}件は除外)`;
 }
 
 /* ================= 画面 ================= */
@@ -279,7 +336,7 @@ function summary(sid){
 }
 function render(){({home:rHome,subject:rSubject,quiz:rQuiz,result:rResult,stats:rStats,io:rIO}[V.name]||rHome)()}
 function rHome(){
-  let h=`<h1>📝 資格模試 <span class="mu" style="font-size:12px;font-weight:400">v1.3.1 質問文の選択肢順を画面に一致(12/28)</span></h1><p class="mu">通信なしで動きます。「猿でも分かる」と問題の追加・修正のときだけClaudeを使います。</p>`;
+  let h=`<h1>📝 資格模試 <span class="mu" style="font-size:12px;font-weight:400">v1.4.0 結果ファイルのBOX保存・合算取り込み(12/29)</span></h1><p class="mu">通信なしで動きます。「猿でも分かる」と問題の追加・修正のときだけClaudeを使います。</p>`;
   for(const id of S.meta.order){const s=S.subj[id];const m=summary(id);
     h+=`<button class="btn subj card" data-act="open" data-id="${id}"><span class="ic">${esc(s.icon)}</span><span class="sp"><b>${esc(s.name)}</b><br><span class="mu">${s.questions.length?`${s.questions.length}問`:'問題未取り込み'}　累計正答率 ${m.n?pct(m.c,m.n)+'%':'—'}${m.last?`　直近 ${m.last.ok}/${m.last.total}`:''}</span></span></button>`}
   h+=`<div class="grid"><button class="btn" data-act="io">📥 問題・成績の取り込み</button><button class="btn" data-act="io" data-t="backup">💾 バックアップ・設定</button></div>`;
@@ -317,7 +374,7 @@ function rQuiz(){
   if(!SES.exam&&it.ans){
     h+=`<div class="fb ${it.ok?'ok':'ng'}"><b>${it.ok?'⭕ 正解':'❌ 不正解'}</b>　正解: ${esc(q.ch[q.a])}\n\n${esc(q.ex||'(解説なし)')}${q.pt?`\n\n💡 ${esc(q.pt)}`:''}${q.src?`\n\n<span class="mu">出典: ${esc(q.src)}</span>`:''}</div>
     <div class="row"><button class="btn s" data-act="bm" data-id="${esc(q.id)}">${S.prog[SES.sid].bm[q.id]?'★':'☆'} ブックマーク</button>
-    <button class="btn s" data-act="gai">🔎 Googleに/eli15</button><button class="btn s" data-act="eli">🐵 猿でも分かる</button><button class="btn s" data-act="ask">💬 質問</button><button class="btn s" data-act="fix">🛠 修正依頼</button></div>
+    <button class="btn s" data-act="gai">🔎 Googleに/eli15</button><button class="btn s" data-act="gai0">📋 AIモード(貼付)</button><button class="btn s" data-act="eli">🐵 猿でも分かる</button><button class="btn s" data-act="ask">💬 質問</button><button class="btn s" data-act="fix">🛠 修正依頼</button></div>
     <p class="mu" id="claudeNote"></p>`}
   h+=`<div class="row" style="margin-top:12px">`;
   if(SES.exam){h+=`<button class="btn p sp" data-act="next">${SES.idx<n-1?(it.sel==null?'回答しないで次へ':'次へ'):'採点する'}</button>`}
@@ -333,11 +390,13 @@ function rResult(){
   let h=`<h1>結果 ${esc(MODE_NAME[SES.mode])}</h1><div class="card"><div class="big ${SES.exam?(pass?'pass':'fail'):''}">${r.ok} / ${r.total}　(${per}%)</div>
   ${SES.exam?`<div>${pass?'✅ 合格ライン到達':'❌ 合格ライン未達'}(合格 ${s.cfg.pass}%)</div>`:''}<div class="mu">所要 ${fmtS(r.sec)}</div></div>
   <h2>ジャンル別</h2><div class="card"><table>`+Object.keys(gstat).map(g=>`<tr><td>${esc(gl(s,g))}</td><td>${gstat[g].c}/${gstat[g].n}</td><td style="width:35%"><div class="bar ${pct(gstat[g].c,gstat[g].n)<70?'w':''}"><i style="width:${pct(gstat[g].c,gstat[g].n)}%"></i></div></td></tr>`).join('')+`</table></div>`;
+  h+=`<h2>📤 BOXに保存(任意)</h2><div class="card"><div class="mu">保存すると、別の端末で取り込んで成績・苦手を合算できます。保存しない場合は、この端末だけに残ります。</div>
+  <div class="row" style="margin-top:8px"><button class="btn p" data-act="rsave">📤 結果を保存(BOXへ)</button><button class="btn s" data-act="rsavedl">💾 ダウンロード</button></div><p class="mu" id="rsmsg">${SES.saved?'✅ この回は保存済みです':'未保存'}</p></div>`;
   h+=`<h2>間違えた問題 (${wr.length})</h2>`;
   if(!wr.length)h+=`<div class="card">全問正解です。</div>`;
   wr.forEach((it,i)=>{const q=it.q;h+=`<div class="card"><span class="tag">${esc(gl(s,q.g))}</span>${q.lv!=null?`<span class="tag">Lv${esc(q.lv)}</span>`:''}${q.sc?`<div class="mu" style="white-space:pre-wrap">${esc(q.sc)}</div>`:''}<div class="q">${esc(q.q)}</div>
    <div class="mu">あなた: ${it.sel!=null?esc(q.ch[it.perm[it.sel]]):'未解答'}</div><div><b>正解: ${esc(q.ch[q.a])}</b></div><div class="mu" style="white-space:pre-wrap">${esc(q.ex)}</div>
-   <div class="row" style="margin-top:6px"><button class="btn s" data-act="bm" data-id="${esc(q.id)}">${S.prog[SES.sid].bm[q.id]?'★':'☆'}</button><button class="btn s" data-act="gai2" data-i="${SES.items.indexOf(it)}">🔎 Googleに/eli15</button><button class="btn s" data-act="eli2" data-i="${SES.items.indexOf(it)}">🐵 猿でも分かる</button><button class="btn s" data-act="ask2" data-i="${SES.items.indexOf(it)}">💬 質問</button></div></div>`});
+   <div class="row" style="margin-top:6px"><button class="btn s" data-act="bm" data-id="${esc(q.id)}">${S.prog[SES.sid].bm[q.id]?'★':'☆'}</button><button class="btn s" data-act="gai2" data-i="${SES.items.indexOf(it)}">🔎 Googleに/eli15</button><button class="btn s" data-act="gai02" data-i="${SES.items.indexOf(it)}">📋 AIモード(貼付)</button><button class="btn s" data-act="eli2" data-i="${SES.items.indexOf(it)}">🐵 猿でも分かる</button><button class="btn s" data-act="ask2" data-i="${SES.items.indexOf(it)}">💬 質問</button></div></div>`});
   if(wr.length)h+=`<button class="btn" data-act="wrall">🐵 間違い全部をまとめてClaudeに依頼(コピー)</button><p class="mu" id="claudeNote"></p>`;
   h+=`<div class="row" style="margin-top:14px"><button class="btn p" data-act="open" data-id="${SES.sid}">科目に戻る</button><button class="btn" data-act="home">科目一覧</button></div>`;
   app.innerHTML=h;
@@ -357,7 +416,9 @@ function rStats(){
   if(!worst.length)h+=`<div class="card mu">2回以上解いて間違えのある問題がまだありません。</div>`;
   worst.forEach(({q,a})=>h+=`<div class="card"><span class="tag">${a.c}/${a.n}回正解</span><span class="tag">${esc(gl(s,q.g))}</span><span class="mu">ID ${esc(q.id)}</span><div class="q" style="font-weight:400">${esc(q.q.slice(0,120))}${q.q.length>120?'…':''}</div></div>`);
   h+=`<h2>履歴(直近20回)</h2><div class="card"><table>`+p.hist.slice(-20).reverse().map(x=>`<tr><td>${fmtT(x.t)}</td><td>${esc(MODE_NAME[x.m]||x.m)}</td><td>${x.ok}/${x.total}</td><td>${pct(x.ok,x.total)}%</td></tr>`).join('')+`</table></div>`;
-  h+=`<div class="row"><button class="btn" data-act="csv">📄 成績をCSVで書き出し</button></div>`;
+  h+=`<div class="row"><button class="btn" data-act="csv">📄 成績をCSVで書き出し</button></div>
+  <div class="card"><b>📤 結果ファイル(BOX用)</b><p class="mu">この科目の全履歴を1ファイルにまとめて保存します。別の端末へ初めて成績を移すときに使います。取り込みは何度行っても二重になりません。</p>
+  <div class="row"><button class="btn" data-act="rsaveall">📤 全履歴を保存(BOXへ)</button><button class="btn s" data-act="rsavealldl">💾 ダウンロード</button></div><p class="mu" id="rsmsg"></p></div>`;
   app.innerHTML=h;
 }
 function csvText(sid){
@@ -369,7 +430,7 @@ function csvText(sid){
 }
 function rIO(){
   let h=`<div class="row"><button class="btn s" data-act="home">← 戻る</button></div><h1>📥 取り込み・バックアップ</h1>
-  <div class="card"><b>問題・成績を取り込む</b><p class="mu">問題JSON(Claudeが出したもの／旧アプリの書き出し)、成績CSV(旧アプリ)、バックアップJSONを選べます。同じIDの問題は上書き(=修正)、新しいIDは追加になります。</p>
+  <div class="card"><b>問題・成績を取り込む</b><p class="mu">問題JSON(Claudeが出したもの／旧アプリの書き出し)、成績CSV(旧アプリ)、バックアップJSON、<b>結果ファイル(BOX用)</b>を選べます。同じIDの問題は上書き(=修正)、新しいIDは追加になります。結果ファイルは科目を自動で判定し、複数まとめて選べます(重複は自動で除外)。</p>
   取り込み先の科目:<select id="isid">`+S.meta.order.map(id=>`<option value="${id}" ${V.id===id?'selected':''}>${esc(S.subj[id].name)}</option>`).join('')+`<option value="__new">＋新しい科目を作る</option></select>
   <input type="text" id="inew" placeholder="新しい科目名 (例: FP3級)" style="margin-top:6px">
   <p><input type="file" id="ifile" accept=".json,.csv,.txt,application/json,text/csv" multiple></p>
@@ -395,6 +456,8 @@ const A={
   eli(){const it=SES.items[SES.idx];copy(promptEli(S.subj[SES.sid],it));$('#claudeNote').innerHTML=claudeLink()},
   ask(){const it=SES.items[SES.idx];copy(promptAsk(S.subj[SES.sid],it));$('#claudeNote').innerHTML=claudeLink()},
   fix(){const it=SES.items[SES.idx];copy(promptFix(S.subj[SES.sid],it));$('#claudeNote').innerHTML=claudeLink()},
+  gai0(){googleAi2(S.subj[SES.sid],SES.items[SES.idx])},
+  gai02(d){googleAi2(S.subj[SES.sid],SES.items[+d.i])},
   gai(){googleAi(S.subj[SES.sid],SES.items[SES.idx])},
   gai2(d){googleAi(S.subj[SES.sid],SES.items[+d.i])},
   eli2(d){copy(promptEli(S.subj[SES.sid],SES.items[+d.i]));$('#claudeNote')&&($('#claudeNote').innerHTML=claudeLink())},
@@ -402,6 +465,14 @@ const A={
   wrall(){const s=S.subj[SES.sid];const w=SES.items.filter(i=>i.ans&&!i.ok);
     copy(`【間違えた問題のまとめ解説と傾向分析の依頼】(${w.length}問)\n\n`+w.map((it,i)=>`■${i+1}\n${qText(s,it)}`).join('\n\n')+`\n\nお願い: 各問を猿でも分かるように短く解説し、最後に間違いの傾向を分析してください。質問や追加提案は不要です。`);
     $('#claudeNote').innerHTML=claudeLink()},
+  async rsave(){const sid=SES.sid;const ss=buildSessions(sid,new Set([SES.sidn]));if(!ss.length){toast('保存する回答がありません');return}
+    const r=await saveResult(sid,ss);const m=$('#rsmsg');if(r!=='cancel')SES.saved=Date.now();if(m)m.textContent=SAVE_MSG[r]},
+  async rsavedl(){const sid=SES.sid;const ss=buildSessions(sid,new Set([SES.sidn]));if(!ss.length){toast('保存する回答がありません');return}
+    const r=await saveResult(sid,ss,'dl');SES.saved=Date.now();const m=$('#rsmsg');if(m)m.textContent=SAVE_MSG[r]},
+  async rsaveall(){const ss=buildSessions(V.id);if(!ss.length){toast('履歴がありません');return}
+    const r=await saveResult(V.id,ss);const m=$('#rsmsg');if(m)m.textContent=SAVE_MSG[r]+`(${ss.length}回分)`},
+  async rsavealldl(){const ss=buildSessions(V.id);if(!ss.length){toast('履歴がありません');return}
+    const r=await saveResult(V.id,ss,'dl');const m=$('#rsmsg');if(m)m.textContent=SAVE_MSG[r]+`(${ss.length}回分)`},
   csv(){download(`${S.subj[V.id].name}_成績.csv`,csvText(V.id),'text/csv')},
   backup(){download(`shikaku-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify({type:'moshi-backup',v:1,meta:S.meta,subjects:S.subj,prog:S.prog}),'application/json')},
   fs(d){S.meta.fs=Math.max(13,Math.min(24,S.meta.fs+ +d.d));document.documentElement.style.setProperty('--fs',S.meta.fs+'px');saveMeta();render()},
@@ -412,8 +483,10 @@ const A={
     const files=$('#ifile').files;for(const f of files)texts.push({n:f.name,t:await f.text()});
     if($('#itext').value.trim())texts.push({n:'貼り付け',t:$('#itext').value});
     if(!texts.length){msg.textContent='ファイルを選ぶか、内容を貼り付けてください';return}
-    const out=[];
-    for(const x of texts){try{out.push(`✅ ${x.n}: ${await importText(x.t,sidv,nn)}`)}catch(e){out.push(`⚠️ ${x.n}: ${e.message}`)}}
+    const out=[];RES_ACC={files:0,sess:0,add:0,dup:0,subj:new Set()};
+    for(const x of texts){try{const r=await importText(x.t,sidv,nn);if(!String(r).startsWith('結果:'))out.push(`✅ ${x.n}: ${r}`)}catch(e){out.push(`⚠️ ${x.n}: ${e.message}`)}}
+    const a=RES_ACC;RES_ACC=null;
+    if(a.files)out.unshift(`✅ 結果ファイル ${a.files}件(${[...a.subj].join('・')}): 新規${a.sess}回・${a.add}件追加(重複${a.dup}件は除外)`);
     msg.innerHTML=out.map(esc).join('<br>');
   }
 };
